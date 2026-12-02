@@ -50,7 +50,8 @@ uv run pytest -q --tb=short --maxfail=3
 
 ## AI 하네스 / CI (`.ai-harness/`, `.github/workflows/`)
 
-- `harness.py`는 Gemini CLI 래퍼로 `inspect`(읽기 전용 검수) · `code`(자율 구현) · `publish-pr`(Draft PR + 라인별 근거 코멘트) 서브커맨드를 제공합니다. 503 시 `gemini-3.5-flash-lite` 폴백, 429 시 대기 후 재시도.
+- `harness.py`는 Gemini CLI 래퍼로 `inspect`(읽기 전용 검수) · `code`(자율 구현) · `publish-pr`(Draft PR + 라인별 근거 코멘트) 서브커맨드를 제공합니다. 503 시 `gemini-3.5-flash-lite` 폴백(1회), 429 시 대기 후 재시도(최대 3회) — 두 예산은 독립입니다.
+- `code`가 완료 리포트 없이 끝나면(실행 실패·JSON 형식 오류) 작업 트리 변경분이 있을 때 `git diff`+품질 게이트 결과로 리포트를 사후 작성합니다(쓰기 없는 단일 호출). 이 리포트는 summary가 `[리포트 복구]`로 시작하고, 종료 코드는 0이 아니어서 job은 실패로 남습니다. 복구도 실패하면 워크플로우 fallback JSON이 쓰입니다.
 - 에이전트 출력 계약은 `schemas.py`의 `InspectResult`(`PASS`/`HALT`)와 `CodingReport`(`COMPLETED`/`ESCALATED`, `file_rationales`). 필드를 바꾸면 `harness.py`와 워크플로우의 fallback JSON(`agentic-coding.yml` publish 단계)도 함께 맞춥니다.
 - `harness.py`는 `from schemas import ...`(스크립트 디렉터리 기준 임포트)를 쓰므로 패키지로 임포트하지 말고 `uv run python .ai-harness/harness.py <subcommand>` 형태로 실행합니다.
 - 워크플로우는 `docs/source/**/canvas.md` 변경 PR에만 트리거되고, 티켓 ID는 경로의 3번째 세그먼트(`docs/source/<TICKET>/...`)에서 추출합니다. 캔버스 경로 규칙을 지켜야 합니다.
