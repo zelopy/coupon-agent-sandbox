@@ -1,11 +1,18 @@
 from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
 class InspectResult(BaseModel):
     status: Literal["PASS", "HALT"]
-    blockers: list[str] = Field(default_factory=list, description="개발 전 반드시 해결해야 할 모순·누락")
-    warnings: list[str] = Field(default_factory=list, description="구현 시 주의할 사항")
+    blockers: list[str] = Field(
+        default_factory=list,
+        description="개발 전 반드시 해결해야 할 정책 충돌·설계 누락",
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="구현 시 주의할 사항",
+    )
 
 
 class FileRationale(BaseModel):
@@ -16,7 +23,13 @@ class FileRationale(BaseModel):
 
 class CodingReport(BaseModel):
     status: Literal["COMPLETED", "ESCALATED"]
-    summary: str = Field(description="무엇을 왜 변경했는지 3줄 요약")
-    decisions_made: list[str] = Field(default_factory=list, description="AI가 자체 판단한 세부 사항")
-    escalations: list[str] = Field(default_factory=list, description="사람의 확인이 필요한 항목")
+    summary: str = Field(description="무엇을 왜 변경했는지 3줄 이내 요약")
+    decisions_made: list[str] = Field(
+        default_factory=list,
+        description="AI가 자체 판단한 세부 사항",
+    )
+    escalations: list[str] = Field(
+        default_factory=list,
+        description="사람의 확인이 필요한 항목",
+    )
     file_rationales: list[FileRationale] = Field(default_factory=list)

@@ -34,7 +34,11 @@ class CouponService:
             raise CouponError("COUPON_NOT_FOUND", "존재하지 않는 쿠폰입니다.", status_code=404)
 
         if coupon.status != CouponStatus.ACTIVE:
-            raise CouponError("COUPON_NOT_ACTIVE", "사용 가능한 상태의 쿠폰이 아닙니다.", status_code=409)
+            raise CouponError(
+                "COUPON_NOT_ACTIVE",
+                "사용 가능한 상태의 쿠폰이 아닙니다.",
+                status_code=409,
+            )
 
         if coupon.expires_at <= current_time:
             raise CouponError("COUPON_EXPIRED", "만료된 쿠폰입니다.", status_code=400)

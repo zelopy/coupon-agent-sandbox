@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -45,6 +46,14 @@ def _invoke_gemini(
     return subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
 
 
+def _extract_retry_wait_seconds(error_text: str, default_wait: int = 65) -> int:
+    """429 응답에서 권장 대기 시간(초)을 파싱하고 여유 버퍼(5초)를 더합니다."""
+    match = re.search(r"Please retry in (\d+(?:\.\d+)?)s", error_text)
+    if match:
+        return int(float(match.group(1))) + 5
+    return default_wait
+
+
 def run_cli_agent(
     prompt: str,
     schema_model: type[BaseModel],
@@ -53,29 +62,49 @@ def run_cli_agent(
     primary_model: str | None = None,
     fallback_model: str = "gemini-3.5-flash-lite",
 ) -> str:
-    """Headless Gemini CLI를 실행하고, 503 과부하 시 fallback_model로 자동 전환합니다."""
+    """Headless Gemini CLI를 실행하고 503 과부하 및 429 TPM 한도 초과 시 자동 재시도합니다."""
     schema_json = json.dumps(schema_model.model_json_schema(), ensure_ascii=False, indent=2)
     full_prompt = (
         f"{prompt.strip()}\n\n"
         f"[실행 제약 및 출력 형식]\n"
         f"- 최대 {max_turns}단계 이내의 도구 호출로 작업을 완료하라.\n"
-        f"- 모든 작업이 끝나면 다른 부연 설명 없이 아래 JSON Schema를 정확히 만족하는 단일 JSON 객체만 출력하라.\n"
+        f"- 모든 작업이 끝나면 다른 부연 설명 없이 아래 JSON Schema를 "
+        f"정확히 만족하는 단일 JSON 객체만 출력하라.\n"
         f"```json\n{schema_json}\n```"
     )
 
-    res = _invoke_gemini(full_prompt, model=primary_model, allow_write=allow_write)
+    current_model = primary_model
+    res: subprocess.CompletedProcess[str] | None = None
 
-    # 503(서버 과부하) 발생 시 fallback_model로 1회 자동 재시도
-    if res.returncode != 0:
+    for attempt in range(1, 4):
+        res = _invoke_gemini(full_prompt, model=current_model, allow_write=allow_write)
+        if res.returncode == 0:
+            break
+
         combined_err = f"{res.stderr}\n{res.stdout}"
-        is_overloaded = any(k in combined_err for k in ("503", "UNAVAILABLE", "high demand"))
-        if is_overloaded and primary_model != fallback_model:
+        is_503 = any(k in combined_err for k in ("503", "UNAVAILABLE", "high demand"))
+        is_429 = any(k in combined_err for k in ("429", "Quota exceeded", "rate-limits"))
+
+        if is_503 and current_model != fallback_model:
             print(
-                f"[경고] 기본 모델 트래픽 과부하(503) 감지 -> '{fallback_model}' 모델로 자동 전환하여 재시도합니다.",
+                f"[경고] 모델 트래픽 과부하(503) -> '{fallback_model}'로 전환 재시도 ({attempt}/3)",
                 file=sys.stderr,
             )
-            res = _invoke_gemini(full_prompt, model=fallback_model, allow_write=allow_write)
+            current_model = fallback_model
+            continue
 
+        if is_429 and attempt < 3:
+            wait_sec = _extract_retry_wait_seconds(combined_err)
+            print(
+                f"[경고] 분당 토큰 한도(429) 도달 -> {wait_sec}초 대기 후 재시도 ({attempt}/3)",
+                file=sys.stderr,
+            )
+            time.sleep(wait_sec)
+            continue
+
+        break
+
+    assert res is not None
     if res.returncode != 0:
         print(f"[에이전트 실행 오류]\nSTDERR: {res.stderr}\nSTDOUT: {res.stdout}", file=sys.stderr)
         sys.exit(res.returncode)
@@ -148,12 +177,17 @@ def cmd_code(args: argparse.Namespace) -> None:
     """2단계: 캔버스와 AGENTS.md 규칙에 따라 코드 및 단위 테스트를 구현합니다."""
     prompt = f"""
     루트의 `AGENTS.md` 규칙과 `/docs/bundle` 정본을 준수하여 `{args.canvas}`의 요구사항을 구현하라.
-    1. 기존 코드 패턴을 먼저 파악한 뒤 구현과 pytest 단위 테스트를 작성하라.
-    2. 작업 완료 전 `uv run ruff check . --output-format=concise`, `uv run ruff format --check .`, `uv run mypy .`, `uv run pytest -q --tb=short --maxfail=3`를 직접 실행해 모두 통과시켜라.
+    1. 입력 토큰 절약을 위해 전체 저장소를 탐색하지 말고 `AGENTS.md`, `docs/bundle/policies/`,
+       `app/`, `tests/`의 관련 파일만 직접 읽어 패턴을 파악하라.
+    2. 구현과 pytest 단위 테스트를 작성한 뒤 아래 검증 명령어를 실행해 모두 통과시켜라:
+       `uv run ruff check . --output-format=concise`
+       `uv run ruff format --check .`
+       `uv run mypy .`
+       `uv run pytest -q --tb=short --maxfail=3`
     3. AGENTS.md의 안전 멈춤 조건에 해당하면 무리하게 진행하지 말고 status를 "ESCALATED"로 보고하라.
     4. 최종 결과는 지정된 JSON 스키마(file_rationales 포함)로 출력하라.
     """
-    code_model = os.environ.get("GEMINI_CODE_MODEL", "gemini-3.5-flash")  # 미설정 시 CLI 기본 모델 사용 후 503 시 Flash 폴백
+    code_model = os.environ.get("GEMINI_CODE_MODEL", "gemini-3.5-flash")
     raw = run_cli_agent(
         prompt,
         CodingReport,
@@ -254,7 +288,7 @@ def main() -> None:
     p_code = subparsers.add_parser("code")
     p_code.add_argument("--canvas", required=True)
     p_code.add_argument("--max-turns", type=int, default=35)
-    p_code.add_argument("--report-out", default="coding-report.json")
+    p_code.add_argument("--report-out", default="/tmp/coding-report.json")
     p_code.set_defaults(func=cmd_code)
 
     p_pub = subparsers.add_parser("publish-pr")

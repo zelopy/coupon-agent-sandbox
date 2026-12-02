@@ -129,7 +129,7 @@ jobs:
           uv run python .ai-harness/harness.py code \
             --canvas "${{ steps.meta.outputs.canvas_file }}" \
             --max-turns 35 \
-            --report-out coding-report.json
+            --report-out /tmp/coding-report.json
 
       - name: Deterministic Quality Gate (ruff, mypy, pytest)
         id: verify
@@ -148,7 +148,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_OUTCOME: ${{ steps.agent.outcome }}
         run: |
-          if [ ! -f coding-report.json ]; then
+          if [ ! -f /tmp/coding-report.json ]; then
             uv run python - << 'EOF'
           import json
           import os
@@ -163,7 +163,7 @@ jobs:
               ],
               "file_rationales": [],
           }
-          with open("coding-report.json", "w", encoding="utf-8") as f:
+          with open("/tmp/coding-report.json", "w", encoding="utf-8") as f:
               json.dump(report, f, ensure_ascii=False, indent=2)
           EOF
           fi
@@ -186,7 +186,7 @@ jobs:
           uv run python .ai-harness/harness.py publish-pr \
             --ticket "${{ steps.meta.outputs.ticket_id }}" \
             --branch "${{ steps.meta.outputs.branch_name }}" \
-            --report coding-report.json \
+            --report /tmp/coding-report.json \
             --checks-passed "${{ steps.verify.outcome == 'success' }}"
 
       - name: Fail job if agent or quality gate failed
