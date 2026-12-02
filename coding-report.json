@@ -1,0 +1,10 @@
+{
+  "status": "ESCALATED",
+  "summary": "에이전트 실행 중단 (outcome=failure) - 토큰 한도 또는 실행 오류",
+  "decisions_made": [],
+  "escalations": [
+    "Gemini CLI 에이전트가 완료 리포트를 생성하기 전에 종료되었습니다.",
+    "현재까지 작성된 코드와 CI 품질 게이트(ruff/mypy/pytest) 결과를 확인한 뒤 이어서 진행해 주세요."
+  ],
+  "file_rationales": []
+}
