@@ -27,3 +27,8 @@ class RedeemResponse(BaseModel):
     code: str
     discount_applied: int
     final_amount: int
+
+
+class CancelResponse(BaseModel):
+    code: str
+    status: CouponStatus

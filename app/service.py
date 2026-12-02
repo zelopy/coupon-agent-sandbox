@@ -1,6 +1,6 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from app.models import Coupon, CouponStatus, RedeemResponse
+from app.models import CancelResponse, Coupon, CouponStatus, RedeemResponse
 from app.repository import InMemoryCouponRepository
 
 
@@ -58,4 +58,41 @@ class CouponService:
             code=coupon.code,
             discount_applied=coupon.discount_amount,
             final_amount=order_amount - coupon.discount_amount,
+        )
+
+    def cancel_coupon(
+        self,
+        code: str,
+        now: datetime | None = None,
+    ) -> CancelResponse:
+        current_time = now or datetime.now(UTC)
+        coupon = self._repo.get_by_code(code)
+
+        if coupon is None:
+            raise CouponError("COUPON_NOT_FOUND", "존재하지 않는 쿠폰입니다.", status_code=404)
+
+        if coupon.status != CouponStatus.USED or coupon.used_at is None:
+            raise CouponError(
+                "COUPON_NOT_USED",
+                "사용 완료된 상태가 아닙니다.",
+                status_code=409,
+            )
+
+        if coupon.expires_at <= current_time:
+            raise CouponError("COUPON_EXPIRED", "만료된 쿠폰입니다.", status_code=400)
+
+        if current_time - coupon.used_at > timedelta(hours=24):
+            raise CouponError(
+                "CANCEL_WINDOW_EXCEEDED",
+                "취소 가능 기한(24시간)이 초과되었습니다.",
+                status_code=400,
+            )
+
+        coupon.status = CouponStatus.ACTIVE
+        coupon.used_at = None
+        self._repo.save(coupon)
+
+        return CancelResponse(
+            code=coupon.code,
+            status=coupon.status,
         )
