@@ -100,7 +100,13 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             CANVAS_FILE="${{ inputs.canvas_path }}"
           else
-            CANVAS_FILE=$(git diff-tree --no-commit-id --name-only -r HEAD -- 'docs/source/**/canvas.md' | head -n 1)
+            # 머지 커밋(HEAD)과 직전 main(HEAD~1)을 비교해 변경된 캔버스 추출
+            CANVAS_FILE=$(git diff --name-only HEAD~1..HEAD -- 'docs/source/**/canvas.md' | head -n 1)
+          fi
+
+          if [ -z "$CANVAS_FILE" ]; then
+            echo "변경된 canvas.md 파일을 찾지 못했습니다."
+            exit 1
           fi
 
           TICKET_ID=$(echo "$CANVAS_FILE" | cut -d'/' -f3)
@@ -143,21 +149,23 @@ jobs:
           AGENT_OUTCOME: ${{ steps.agent.outcome }}
         run: |
           if [ ! -f coding-report.json ]; then
-            uv run python -c '
-          import json, os
+            uv run python - << 'EOF'
+          import json
+          import os
+
           report = {
               "status": "ESCALATED",
-              "summary": f"에이전트 실행 중단 (outcome={os.environ.get(\"AGENT_OUTCOME\")}) - 토큰 한도 또는 실행 오류",
+              "summary": f"에이전트 실행 중단 (outcome={os.environ.get('AGENT_OUTCOME')}) - 토큰 한도 또는 실행 오류",
               "decisions_made": [],
               "escalations": [
                   "Gemini CLI 에이전트가 완료 리포트를 생성하기 전에 종료되었습니다.",
-                  "현재까지 작성된 코드와 CI 품질 게이트(ruff/mypy/pytest) 결과를 확인한 뒤 이어서 진행해 주세요."
+                  "현재까지 작성된 코드와 CI 품질 게이트(ruff/mypy/pytest) 결과를 확인한 뒤 이어서 진행해 주세요.",
               ],
-              "file_rationales": []
+              "file_rationales": [],
           }
           with open("coding-report.json", "w", encoding="utf-8") as f:
               json.dump(report, f, ensure_ascii=False, indent=2)
-          '
+          EOF
           fi
 
           git add -A
