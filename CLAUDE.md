@@ -58,9 +58,10 @@ uv run pytest -q --tb=short --maxfail=3
 
 ## 현재 상태 및 알려진 이슈 (2026-12-02 기준)
 
-- **COUP-101(쿠폰 사용 취소)은 캔버스만 머지되고 미구현** — `cancel_coupon`, `CancelResponse`, `/cancel` 엔드포인트 없음.
+- COUP-101(쿠폰 사용 취소)은 AI 구현(PR #3)까지 머지됨 — `cancel_coupon`, `CancelResponse`, `POST /api/v1/coupons/{code}/cancel` 존재.
+- COUP-102(쿠폰 단건 조회)는 캔버스만 머지되고 구현은 Draft PR #8(`ai/COUP-102-impl`)에 있음.
 - `docs/_templates/canvas-template.md`는 마크다운이 백슬래시로 이스케이프되어 있고 `datetime.now(timezone.utc)`를 쓰지만, 코드 컨벤션은 `datetime.now(UTC)`입니다.
-- `.gitignore`가 없어 `__pycache__/*.pyc`가 커밋되어 있습니다. 새 캐시 파일을 커밋에 섞지 않도록 주의합니다.
+- `.ai-harness/`는 점(.) 디렉터리라 `uv run mypy .`에서 제외됩니다. 하네스를 수정했다면 `.ai-harness/`에서 `uv run mypy --strict harness.py schemas.py`를 따로 실행합니다.
 
 ## Git
 
