@@ -1,7 +1,7 @@
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.models import RedeemRequest, RedeemResponse
+from app.models import CouponDetailResponse, RedeemRequest, RedeemResponse
 from app.repository import InMemoryCouponRepository
 from app.service import CouponError, CouponService
 
@@ -33,3 +33,11 @@ def redeem_coupon(
     service: CouponService = Depends(get_coupon_service),  # noqa: B008
 ) -> RedeemResponse:
     return service.redeem_coupon(code=code, order_amount=payload.order_amount)
+
+
+@app.get("/api/v1/coupons/{code}", response_model=CouponDetailResponse)
+def get_coupon(
+    code: str,
+    service: CouponService = Depends(get_coupon_service),  # noqa: B008
+) -> CouponDetailResponse:
+    return service.get_coupon(code=code)
