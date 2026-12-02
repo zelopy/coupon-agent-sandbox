@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from schemas import CodingReport, FileRationale, InspectResult
 
 
@@ -54,6 +54,17 @@ def _extract_retry_wait_seconds(error_text: str, default_wait: int = 65) -> int:
     return default_wait
 
 
+class AgentRunError(Exception):
+    """재시도 후에도 Gemini CLI 실행이 실패했을 때 발생합니다."""
+
+    def __init__(self, returncode: int, detail: str, rate_limited: bool, retry_wait: int) -> None:
+        super().__init__(f"Gemini CLI 실행 실패 (exit={returncode})")
+        self.returncode = returncode
+        self.detail = detail
+        self.rate_limited = rate_limited
+        self.retry_wait = retry_wait
+
+
 def run_cli_agent(
     prompt: str,
     schema_model: type[BaseModel],
@@ -61,8 +72,13 @@ def run_cli_agent(
     allow_write: bool = False,
     primary_model: str | None = None,
     fallback_model: str = "gemini-3.5-flash-lite",
+    max_rate_limit_retries: int = 3,
 ) -> str:
-    """Headless Gemini CLI를 실행하고 503 과부하 및 429 TPM 한도 초과 시 자동 재시도합니다."""
+    """Headless Gemini CLI를 실행하고 503 과부하 및 429 TPM 한도 초과 시 자동 재시도합니다.
+
+    503(모델 전환)과 429(대기 후 재시도)는 서로 다른 예산을 사용합니다. 503 폴백이 429 재시도
+    기회를 소모하지 않도록 하기 위함입니다. 최종 실패 시 AgentRunError를 발생시킵니다.
+    """
     schema_json = json.dumps(schema_model.model_json_schema(), ensure_ascii=False, indent=2)
     full_prompt = (
         f"{prompt.strip()}\n\n"
@@ -74,9 +90,9 @@ def run_cli_agent(
     )
 
     current_model = primary_model
-    res: subprocess.CompletedProcess[str] | None = None
+    rate_limit_retries = 0
 
-    for attempt in range(1, 4):
+    while True:
         res = _invoke_gemini(full_prompt, model=current_model, allow_write=allow_write)
         if res.returncode == 0:
             break
@@ -84,30 +100,28 @@ def run_cli_agent(
         combined_err = f"{res.stderr}\n{res.stdout}"
         is_503 = any(k in combined_err for k in ("503", "UNAVAILABLE", "high demand"))
         is_429 = any(k in combined_err for k in ("429", "Quota exceeded", "rate-limits"))
+        wait_sec = _extract_retry_wait_seconds(combined_err)
 
         if is_503 and current_model != fallback_model:
             print(
-                f"[경고] 모델 트래픽 과부하(503) -> '{fallback_model}'로 전환 재시도 ({attempt}/3)",
+                f"[경고] 모델 트래픽 과부하(503) -> '{fallback_model}'로 전환 재시도",
                 file=sys.stderr,
             )
             current_model = fallback_model
             continue
 
-        if is_429 and attempt < 3:
-            wait_sec = _extract_retry_wait_seconds(combined_err)
+        if is_429 and rate_limit_retries < max_rate_limit_retries:
+            rate_limit_retries += 1
             print(
-                f"[경고] 분당 토큰 한도(429) 도달 -> {wait_sec}초 대기 후 재시도 ({attempt}/3)",
+                f"[경고] 분당 토큰 한도(429) 도달 -> {wait_sec}초 대기 후 재시도 "
+                f"({rate_limit_retries}/{max_rate_limit_retries})",
                 file=sys.stderr,
             )
             time.sleep(wait_sec)
             continue
 
-        break
-
-    assert res is not None
-    if res.returncode != 0:
         print(f"[에이전트 실행 오류]\nSTDERR: {res.stderr}\nSTDOUT: {res.stdout}", file=sys.stderr)
-        sys.exit(res.returncode)
+        raise AgentRunError(res.returncode, combined_err, rate_limited=is_429, retry_wait=wait_sec)
 
     try:
         payload = json.loads(res.stdout)
@@ -188,16 +202,39 @@ def cmd_code(args: argparse.Namespace) -> None:
     4. 최종 결과는 지정된 JSON 스키마(file_rationales 포함)로 출력하라.
     """
     code_model = os.environ.get("GEMINI_CODE_MODEL", "gemini-3.5-flash")
-    raw = run_cli_agent(
-        prompt,
-        CodingReport,
-        max_turns=args.max_turns,
-        allow_write=True,
-        primary_model=code_model,
-    )
-    report = CodingReport.model_validate_json(raw)
-
     report_path = Path(args.report_out)
+
+    try:
+        raw = run_cli_agent(
+            prompt,
+            CodingReport,
+            max_turns=args.max_turns,
+            allow_write=True,
+            primary_model=code_model,
+        )
+        report = CodingReport.model_validate_json(raw)
+    except AgentRunError as err:
+        _recover_report_or_exit(
+            args.canvas,
+            report_path,
+            code_model,
+            reason=f"Gemini CLI 실행 실패(exit={err.returncode})",
+            exit_code=err.returncode,
+            wait_sec=err.retry_wait if err.rate_limited else 0,
+        )
+        return
+    except ValidationError as err:
+        print(f"[에이전트 리포트 형식 오류]\n{err}", file=sys.stderr)
+        _recover_report_or_exit(
+            args.canvas,
+            report_path,
+            code_model,
+            reason="완료 리포트 JSON 스키마 불일치",
+            exit_code=EXIT_REPORT_RECOVERED,
+            wait_sec=0,
+        )
+        return
+
     report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
 
     print("\n" + "=" * 60)
@@ -205,6 +242,117 @@ def cmd_code(args: argparse.Namespace) -> None:
     print(f"리포트 저장 위치: {report_path}")
     print("=" * 60)
     print(report.summary)
+
+
+EXIT_REPORT_RECOVERED = 3
+RECOVERY_MARK = "[리포트 복구]"
+MAX_RECOVERY_DIFF_CHARS = 60_000
+QUALITY_GATE_COMMANDS: list[list[str]] = [
+    ["uv", "run", "ruff", "check", ".", "--output-format=concise"],
+    ["uv", "run", "ruff", "format", "--check", "."],
+    ["uv", "run", "mypy", "."],
+    ["uv", "run", "pytest", "-q", "--tb=short", "--maxfail=3"],
+]
+
+
+def _run_text(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=check
+    )
+
+
+def _collect_workspace_diff() -> str:
+    """신규 파일을 포함한 작업 트리 변경분을 diff로 수집합니다 (.gitignore 대상 제외)."""
+    _run_text(["git", "add", "--intent-to-add", "--all"], check=True)
+    diff = _run_text(["git", "diff", "HEAD"], check=True).stdout
+    if len(diff) > MAX_RECOVERY_DIFF_CHARS:
+        diff = diff[:MAX_RECOVERY_DIFF_CHARS] + "\n... (diff가 길어 이후 생략됨)\n"
+    return diff
+
+
+def _summarize_quality_gate() -> str:
+    lines = []
+    for cmd in QUALITY_GATE_COMMANDS:
+        res = _run_text(cmd)
+        tail = (res.stdout + res.stderr).strip().splitlines()[-3:]
+        verdict = "PASS" if res.returncode == 0 else "FAIL"
+        lines.append(f"- `{' '.join(cmd)}` -> {verdict}: {' / '.join(tail)}")
+    return "\n".join(lines)
+
+
+def _recover_report_or_exit(
+    canvas: str,
+    report_path: Path,
+    model: str,
+    reason: str,
+    exit_code: int,
+    wait_sec: int,
+) -> None:
+    """에이전트가 완료 리포트 없이 끝났을 때 작업 트리 diff로 리포트를 사후 작성합니다.
+
+    변경분이 없거나 복구에 실패하면 리포트 없이 종료해 워크플로우의 대체 리포트에 맡깁니다.
+    복구에 성공해도 에이전트 자체 검증이 끝나지 않았으므로 0이 아닌 코드로 종료합니다.
+    """
+    exit_code = exit_code or EXIT_REPORT_RECOVERED
+    diff = _collect_workspace_diff()
+    if not diff.strip():
+        print("[리포트 복구 생략] 작업 트리 변경분이 없습니다.", file=sys.stderr)
+        sys.exit(exit_code)
+
+    if wait_sec > 0:
+        print(f"[리포트 복구] 토큰 한도 회복을 위해 {wait_sec}초 대기", file=sys.stderr)
+        time.sleep(wait_sec)
+
+    canvas_text = Path(canvas).read_text(encoding="utf-8")
+    prompt = f"""
+    코딩 에이전트가 `{canvas}` 구현 도중 완료 리포트를 출력하기 전에 중단되었다 (사유: {reason}).
+    파일을 읽거나 수정하거나 명령을 실행하지 말고, 도구 호출 없이 아래 정보만으로 리포트를 작성하라.
+    - 캔버스의 R(요구사항)·S(구조)·O(테스트 계획) 대비 구현된 것과 남은 것을 summary,
+      decisions_made, escalations에 구체적으로 기록하라.
+    - 캔버스 항목이 모두 구현되었고 품질 게이트가 모두 PASS인 경우에만 status를 "COMPLETED",
+      그 외에는 "ESCALATED"로 설정하라.
+    - file_rationales의 line은 diff hunk의 변경 후(+) 기준 라인 번호 중 핵심 라인으로 지정하라.
+
+    [캔버스 원문]
+    {canvas_text}
+
+    [품질 게이트 결과 (하네스가 직접 실행)]
+    {_summarize_quality_gate()}
+
+    [작업 트리 diff (git diff HEAD)]
+    ```diff
+    {diff}
+    ```
+    """
+    try:
+        raw = run_cli_agent(
+            prompt,
+            CodingReport,
+            max_turns=1,
+            allow_write=False,
+            primary_model=model,
+            max_rate_limit_retries=1,
+        )
+        report = CodingReport.model_validate_json(raw)
+    except (AgentRunError, ValidationError) as err:
+        print(f"[리포트 복구 실패] {err}", file=sys.stderr)
+        sys.exit(exit_code)
+
+    report.summary = f"{RECOVERY_MARK} {report.summary}"
+    report.escalations.insert(
+        0,
+        f"에이전트가 완료 리포트 전에 중단되어({reason}) 작업 트리 diff와 품질 게이트 결과로 "
+        "리포트를 사후 작성했습니다. 에이전트의 자체 검증 루프가 끝까지 수행되지 않았으므로 "
+        "구현 범위와 근거를 직접 확인해 주세요.",
+    )
+    report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    print("\n" + "=" * 60)
+    print(f"{RECOVERY_MARK} 리포트 사후 작성 완료 (status={report.status})")
+    print(f"리포트 저장 위치: {report_path}")
+    print("=" * 60)
+    print(report.summary)
+    sys.exit(exit_code)
 
 
 def cmd_publish_pr(args: argparse.Namespace) -> None:
@@ -346,7 +494,10 @@ def main() -> None:
     p_pub.set_defaults(func=cmd_publish_pr)
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except AgentRunError as err:
+        sys.exit(err.returncode or 1)
 
 
 if __name__ == "__main__":
