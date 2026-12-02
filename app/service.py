@@ -1,0 +1,57 @@
+from datetime import UTC, datetime
+
+from app.models import Coupon, CouponStatus, RedeemResponse
+from app.repository import InMemoryCouponRepository
+
+
+class CouponError(Exception):
+    def __init__(self, code: str, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+class CouponService:
+    def __init__(self, repo: InMemoryCouponRepository) -> None:
+        self._repo = repo
+
+    def issue_coupon(self, code: str, discount_amount: int, expires_at: datetime) -> Coupon:
+        coupon = Coupon(code=code, discount_amount=discount_amount, expires_at=expires_at)
+        self._repo.save(coupon)
+        return coupon
+
+    def redeem_coupon(
+        self,
+        code: str,
+        order_amount: int,
+        now: datetime | None = None,
+    ) -> RedeemResponse:
+        current_time = now or datetime.now(UTC)
+        coupon = self._repo.get_by_code(code)
+
+        if coupon is None:
+            raise CouponError("COUPON_NOT_FOUND", "존재하지 않는 쿠폰입니다.", status_code=404)
+
+        if coupon.status != CouponStatus.ACTIVE:
+            raise CouponError("COUPON_NOT_ACTIVE", "사용 가능한 상태의 쿠폰이 아닙니다.", status_code=409)
+
+        if coupon.expires_at <= current_time:
+            raise CouponError("COUPON_EXPIRED", "만료된 쿠폰입니다.", status_code=400)
+
+        if order_amount < coupon.discount_amount:
+            raise CouponError(
+                "ORDER_AMOUNT_TOO_LOW",
+                "주문 금액이 쿠폰 할인 금액보다 작습니다.",
+                status_code=400,
+            )
+
+        coupon.status = CouponStatus.USED
+        coupon.used_at = current_time
+        self._repo.save(coupon)
+
+        return RedeemResponse(
+            code=coupon.code,
+            discount_applied=coupon.discount_amount,
+            final_amount=order_amount - coupon.discount_amount,
+        )
