@@ -16,6 +16,9 @@ permissions:
   contents: write
   pull-requests: write
 
+env:
+  GEMINI_CLI_TRUST_WORKSPACE: "true"
+
 jobs:
   # ============================================================================
   # Job 1: 캔버스 사전 검수 (Canvas PR이 열리거나 수정될 때 실행)

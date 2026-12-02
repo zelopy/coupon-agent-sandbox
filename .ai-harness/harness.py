@@ -45,6 +45,7 @@ def run_cli_agent(
         full_prompt,
         "--output-format",
         "json",
+        "--skip-trust",
     ]
     if allow_write:
         cmd.append("--yolo")
