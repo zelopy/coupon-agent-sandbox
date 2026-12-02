@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,37 +9,63 @@ from pydantic import BaseModel
 from schemas import CodingReport, InspectResult
 
 
+def extract_json_str(text: str) -> str:
+    """모델 응답 문자열에서 순수 JSON 객체 본문만 추출합니다."""
+    cleaned = text.strip()
+    match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+    if match:
+        return match.group(1)
+
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end >= start:
+        return cleaned[start : end + 1]
+    return cleaned
+
+
 def run_cli_agent(
     prompt: str,
     schema_model: type[BaseModel],
     max_turns: int = 10,
     allow_write: bool = False,
 ) -> str:
-    """Headless CLI 에이전트(Claude Code)를 실행하고 스키마에 맞춘 JSON 문자열을 반환합니다."""
+    """Headless Gemini CLI를 실행하고 스키마에 맞춘 JSON 문자열을 반환합니다."""
+    schema_json = json.dumps(schema_model.model_json_schema(), ensure_ascii=False, indent=2)
+    full_prompt = (
+        f"{prompt.strip()}\n\n"
+        f"[실행 제약 및 출력 형식]\n"
+        f"- 최대 {max_turns}단계 이내의 도구 호출로 작업을 완료하라.\n"
+        f"- 모든 작업이 끝나면 다른 부연 설명 없이 아래 JSON Schema를 정확히 만족하는 단일 JSON 객체만 출력하라.\n"
+        f"```json\n{schema_json}\n```"
+    )
+
     cmd = [
-        "claude",
+        "gemini",
         "-p",
-        prompt,
+        full_prompt,
         "--output-format",
         "json",
-        "--json-schema",
-        json.dumps(schema_model.model_json_schema(), ensure_ascii=False),
-        "--max-turns",
-        str(max_turns),
     ]
     if allow_write:
-        cmd.append("--dangerously-skip-permissions")
+        cmd.append("--yolo")
 
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
     if res.returncode != 0:
         print(f"[에이전트 실행 오류]\nSTDERR: {res.stderr}\nSTDOUT: {res.stdout}", file=sys.stderr)
         sys.exit(res.returncode)
 
-    payload = json.loads(res.stdout)
-    structured = payload.get("structured_output") or payload.get("result") or payload
-    if isinstance(structured, str):
-        return structured
-    return json.dumps(structured, ensure_ascii=False)
+    try:
+        payload = json.loads(res.stdout)
+        raw_response = (
+            payload.get("response", res.stdout) if isinstance(payload, dict) else res.stdout
+        )
+    except json.JSONDecodeError:
+        raw_response = res.stdout
+
+    if not isinstance(raw_response, str):
+        raw_response = json.dumps(raw_response, ensure_ascii=False)
+
+    return extract_json_str(raw_response)
 
 
 def cmd_inspect(args: argparse.Namespace) -> None:
@@ -55,7 +82,11 @@ def cmd_inspect(args: argparse.Namespace) -> None:
 
     body = f"### AI 캔버스 사전 검수 결과: `{result.status}`\n\n"
     if result.blockers:
-        body += "**확인이 필요한 항목 (Blocker):**\n" + "\n".join(f"- {b}" for b in result.blockers) + "\n\n"
+        body += (
+            "**확인이 필요한 항목 (Blocker):**\n"
+            + "\n".join(f"- {b}" for b in result.blockers)
+            + "\n\n"
+        )
     if result.warnings:
         body += "**구현 시 주의사항:**\n" + "\n".join(f"- {w}" for w in result.warnings) + "\n"
 
@@ -132,30 +163,46 @@ def cmd_publish_pr(args: argparse.Namespace) -> None:
 
     res = subprocess.run(
         [
-            "gh", "pr", "create", "--draft",
-            "--base", "main", "--head", args.branch,
-            "--title", f"[AI Draft] {args.ticket}: {data.summary.splitlines()[0][:50]}",
-            "--body", pr_body,
+            "gh",
+            "pr",
+            "create",
+            "--draft",
+            "--base",
+            "main",
+            "--head",
+            args.branch,
+            "--title",
+            f"[AI Draft] {args.ticket}: {data.summary.splitlines()[0][:50]}",
+            "--body",
+            pr_body,
         ],
-        capture_output=True, text=True, check=True,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     pr_number = res.stdout.strip().rstrip("/").split("/")[-1]
 
     for item in data.file_rationales:
         subprocess.run(
             [
-                "gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/comments",
-                "-f", f"body=**[AI 구현 근거]** {item.reason}",
-                "-f", f"path={item.path}",
-                "-F", f"line={item.line}",
-                "-f", "side=RIGHT",
+                "gh",
+                "api",
+                f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/comments",
+                "-f",
+                f"body=**[AI 구현 근거]** {item.reason}",
+                "-f",
+                f"path={item.path}",
+                "-F",
+                f"line={item.line}",
+                "-f",
+                "side=RIGHT",
             ],
             check=False,
         )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Agentic Coding CI/Local Harness")
+    parser = argparse.ArgumentParser(description="Agentic Coding CI/Local Harness (Gemini CLI)")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     p_inspect = subparsers.add_parser("inspect")
