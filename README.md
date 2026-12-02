@@ -83,20 +83,29 @@ coupon-agent-sandbox/
 │   └── workflows/
 │       └── agentic-coding.yml     # PR 사전 검수 및 머지 후 원격 코딩을 오케스트레이션하는 GitHub Actions
 ├── app/
+│   ├── __init__.py                # app 패키지 선언
 │   ├── main.py                    # FastAPI 애플리케이션 엔트리포인트 및 쿠폰 API 라우터
 │   ├── models.py                  # 쿠폰 도메인 모델, 상태(Enum), 요청/응답 Pydantic 스키마
 │   ├── repository.py              # 인메모리 쿠폰 저장소 및 조회/저장 인터페이스
 │   └── service.py                 # 쿠폰 검증·사용·취소 등 핵심 비즈니스 로직 및 예외 처리
 ├── docs/
+│   ├── _templates/
+│   │   └── canvas-template.md     # 새 캔버스 작성 양식 (REASONS 섹션 구성)
 │   ├── bundle/                    # [정본 계층] AI가 반드시 준수해야 하는 확정된 도메인 정책 문서
 │   │   └── policies/
 │   │       └── coupon.md          # 쿠폰 발급, 사용 조건, 만료 및 취소 불가 원칙 등 핵심 정책 정본
 │   └── source/                    # [작업 명세 계층] 티켓별 설계 문서(Canvas) 작업 공간
-│       └── COUP-101/
-│           └── canvas.md          # 쿠폰 취소 기능(COUP-101) 요구사항 및 인수 조건 명세서
+│       └── <TICKET>/              # 티켓 ID별 디렉터리 (예: COUP-101, COUP-102)
+│           └── canvas.md          # 티켓별 REASONS 작업 지시서 (요구사항·제외한 대안·예외·완료 기준)
+├── practice/                      # 파이프라인 실습 결과 기록 (정상 구현 / 정책 충돌 HALT / 스펙 미정의 HALT)
+│   ├── README.md                  # 실습 개요, 케이스별 결과 요약, 실행 타임라인
+│   └── case-*.md                  # 케이스별 상세 기록 (케이스 1~3)
 ├── tests/
 │   └── test_coupon_service.py     # 쿠폰 서비스 및 API 엔드포인트 단위·통합 pytest 스위트
+├── .gitignore                     # 캐시·가상환경·하네스 로컬 출력(coding-report.json) 제외 규칙
 ├── AGENTS.md                      # AI 에이전트 전용 프로젝트 코딩 규칙, 보안 수칙, 안전 멈춤 조건 정의서
+├── CLAUDE.md                      # Claude Code용 작업 지침 (AGENTS.md를 정본으로 따르며 작업 맥락 보완)
+├── LICENSE                        # MIT 라이선스
 ├── pyproject.toml                 # Python 의존성(FastAPI, Pydantic) 및 ruff·mypy·pytest 설정
 └── uv.lock                        # uv 패키지 매니저 의존성 잠금 파일
 ```
@@ -110,7 +119,9 @@ coupon-agent-sandbox/
 | **`.ai-harness/schemas.py`** | 에이전트 응답을 구조화된 JSON으로 강제하기 위한 Pydantic 모델입니다. 특히 `FileRationale`을 통해 AI가 수정한 파일의 특정 라인에 설계 근거를 남기도록 강제합니다. |
 | **`.github/workflows/agentic-coding.yml`** | CI/CD 자동화 워크플로우입니다. PR 오픈/수정 시 `canvas-preflight`를 실행하고, `main` 머지 또는 수동 실행(`workflow_dispatch`) 시 `agentic-coding` 잡을 구동합니다. 실패 시에도 작업물을 유실하지 않도록 `always()` 조건으로 Draft PR을 생성합니다. |
 | **`docs/bundle/policies/coupon.md`** | 도메인 정책의 단일 정본입니다. 에이전트는 캔버스 요구사항이 이 문서와 충돌할 경우 구현을 거부(`HALT`)해야 합니다. |
-| **`docs/source/<TICKET>/canvas.md`** | 개별 티켓의 배경, 요구사항, 예외 처리, 완료 기준을 담는 입력 명세서입니다. |
+| **`docs/source/<TICKET>/canvas.md`** | 개별 티켓의 배경, 요구사항, 예외 처리, 완료 기준을 담는 입력 명세서입니다. 티켓 ID는 경로의 디렉터리 이름에서 추출되므로 `docs/source/<TICKET>/canvas.md` 경로 규칙을 지켜야 합니다. |
+| **`docs/_templates/canvas-template.md`** | 새 캔버스를 작성할 때 복사해 쓰는 양식입니다. 템플릿 안의 경로(`app/domains/...` 등)는 예시이며 실제 코드 구조와 다릅니다. |
+| **`CLAUDE.md`** | Claude Code로 작업할 때 참고하는 지침입니다. 팀 공통 규칙은 `AGENTS.md`가 정본이며, 이 문서는 코드 패턴·검증 명령·알려진 이슈 같은 작업 맥락을 덧붙입니다. |
 
 ---
 
