@@ -1,6 +1,12 @@
 from datetime import UTC, datetime, timedelta
 
-from app.models import CancelResponse, Coupon, CouponStatus, RedeemResponse
+from app.models import (
+    CancelResponse,
+    Coupon,
+    CouponDetailResponse,
+    CouponStatus,
+    RedeemResponse,
+)
 from app.repository import InMemoryCouponRepository
 
 
@@ -95,4 +101,16 @@ class CouponService:
         return CancelResponse(
             code=coupon.code,
             status=coupon.status,
+        )
+
+    def get_coupon(self, code: str) -> CouponDetailResponse:
+        coupon = self._repo.get_by_code(code)
+        if coupon is None:
+            raise CouponError("COUPON_NOT_FOUND", "존재하지 않는 쿠폰입니다.", status_code=404)
+        return CouponDetailResponse(
+            code=coupon.code,
+            discount_amount=coupon.discount_amount,
+            expires_at=coupon.expires_at,
+            status=coupon.status,
+            used_at=coupon.used_at,
         )
