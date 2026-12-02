@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from pydantic import BaseModel
-from schemas import CodingReport, InspectResult
+from schemas import CodingReport, FileRationale, InspectResult
 
 
 def extract_json_str(text: str) -> str:
@@ -255,24 +255,70 @@ def cmd_publish_pr(args: argparse.Namespace) -> None:
         check=True,
     )
     pr_number = res.stdout.strip().rstrip("/").split("/")[-1]
+    post_rationale_comments(pr_number, data.file_rationales)
 
-    for item in data.file_rationales:
-        subprocess.run(
-            [
-                "gh",
-                "api",
-                f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/comments",
-                "-f",
-                f"body=**[AI 구현 근거]** {item.reason}",
-                "-f",
-                f"path={item.path}",
-                "-F",
-                f"line={item.line}",
-                "-f",
-                "side=RIGHT",
-            ],
-            check=False,
-        )
+
+def _get_pr_head_sha(pr_number: str) -> str:
+    """리뷰 코멘트 API에 필요한 PR head 커밋 SHA를 조회합니다."""
+    res = subprocess.run(
+        ["gh", "pr", "view", pr_number, "--json", "headRefOid", "--jq", ".headRefOid"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def post_rationale_comments(pr_number: str, rationales: list[FileRationale]) -> None:
+    """파일별 수정 근거를 PR 리뷰 코멘트로 등록합니다.
+
+    지정 라인이 diff 범위 밖이면 GitHub가 422를 반환하므로 파일 단위 코멘트로 대체하고,
+    그래도 실패하면 job을 중단하지 않고 경고만 남깁니다.
+    """
+    if not rationales:
+        return
+
+    commit_id = _get_pr_head_sha(pr_number)
+    endpoint = f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/comments"
+    posted = 0
+
+    for item in rationales:
+        base_fields = [
+            "-f",
+            f"body=**[AI 구현 근거]** {item.reason}",
+            "-f",
+            f"commit_id={commit_id}",
+            "-f",
+            f"path={item.path}",
+        ]
+        attempts = [
+            ["-F", f"line={item.line}", "-f", "side=RIGHT"],
+            ["-f", "subject_type=file"],
+        ]
+        last_err = ""
+        for extra in attempts:
+            res = subprocess.run(
+                ["gh", "api", endpoint, *base_fields, *extra],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode == 0:
+                posted += 1
+                break
+            err_lines = (res.stderr or res.stdout).strip().splitlines()
+            last_err = err_lines[-1] if err_lines else ""
+        else:
+            print(
+                f"[경고] 근거 코멘트 등록 실패: {item.path}:{item.line} -> {last_err}",
+                file=sys.stderr,
+            )
+
+    print(f"근거 코멘트 등록: {posted}/{len(rationales)}건")
 
 
 def main() -> None:

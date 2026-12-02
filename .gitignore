@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual env / tool caches
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Harness local outputs
+coding-report.json
