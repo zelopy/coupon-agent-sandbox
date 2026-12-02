@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -23,13 +24,36 @@ def extract_json_str(text: str) -> str:
     return cleaned
 
 
+def _invoke_gemini(
+    full_prompt: str,
+    model: str | None,
+    allow_write: bool,
+) -> subprocess.CompletedProcess[str]:
+    cmd = [
+        "gemini",
+        "-p",
+        full_prompt,
+        "--output-format",
+        "json",
+        "--skip-trust",
+    ]
+    if model:
+        cmd.extend(["-m", model])
+    if allow_write:
+        cmd.append("--yolo")
+
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+
+
 def run_cli_agent(
     prompt: str,
     schema_model: type[BaseModel],
     max_turns: int = 10,
     allow_write: bool = False,
+    primary_model: str | None = None,
+    fallback_model: str = "gemini-3.5-flash-lite",
 ) -> str:
-    """Headless Gemini CLI를 실행하고 스키마에 맞춘 JSON 문자열을 반환합니다."""
+    """Headless Gemini CLI를 실행하고, 503 과부하 시 fallback_model로 자동 전환합니다."""
     schema_json = json.dumps(schema_model.model_json_schema(), ensure_ascii=False, indent=2)
     full_prompt = (
         f"{prompt.strip()}\n\n"
@@ -39,18 +63,19 @@ def run_cli_agent(
         f"```json\n{schema_json}\n```"
     )
 
-    cmd = [
-        "gemini",
-        "-p",
-        full_prompt,
-        "--output-format",
-        "json",
-        "--skip-trust",
-    ]
-    if allow_write:
-        cmd.append("--yolo")
+    res = _invoke_gemini(full_prompt, model=primary_model, allow_write=allow_write)
 
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+    # 503(서버 과부하) 발생 시 fallback_model로 1회 자동 재시도
+    if res.returncode != 0:
+        combined_err = f"{res.stderr}\n{res.stdout}"
+        is_overloaded = any(k in combined_err for k in ("503", "UNAVAILABLE", "high demand"))
+        if is_overloaded and primary_model != fallback_model:
+            print(
+                f"[경고] 기본 모델 트래픽 과부하(503) 감지 -> '{fallback_model}' 모델로 자동 전환하여 재시도합니다.",
+                file=sys.stderr,
+            )
+            res = _invoke_gemini(full_prompt, model=fallback_model, allow_write=allow_write)
+
     if res.returncode != 0:
         print(f"[에이전트 실행 오류]\nSTDERR: {res.stderr}\nSTDOUT: {res.stdout}", file=sys.stderr)
         sys.exit(res.returncode)
@@ -78,7 +103,14 @@ def cmd_inspect(args: argparse.Namespace) -> None:
     - 누락된 예외 처리, 기본값/공란 처리, 수정해야 할 기존 pytest 파일이 있는가?
     하나라도 불명확하거나 충돌하면 status를 "HALT"로 설정하고 blockers에 구체적인 질문을 작성하라.
     """
-    raw = run_cli_agent(prompt, InspectResult, max_turns=8, allow_write=False)
+    inspect_model = os.environ.get("GEMINI_INSPECT_MODEL", "gemini-3.5-flash")
+    raw = run_cli_agent(
+        prompt,
+        InspectResult,
+        max_turns=8,
+        allow_write=False,
+        primary_model=inspect_model,
+    )
     result = InspectResult.model_validate_json(raw)
 
     body = f"### AI 캔버스 사전 검수 결과: `{result.status}`\n\n"
@@ -121,7 +153,14 @@ def cmd_code(args: argparse.Namespace) -> None:
     3. AGENTS.md의 안전 멈춤 조건에 해당하면 무리하게 진행하지 말고 status를 "ESCALATED"로 보고하라.
     4. 최종 결과는 지정된 JSON 스키마(file_rationales 포함)로 출력하라.
     """
-    raw = run_cli_agent(prompt, CodingReport, max_turns=args.max_turns, allow_write=True)
+    code_model = os.environ.get("GEMINI_CODE_MODEL", "gemini-3.5-flash")  # 미설정 시 CLI 기본 모델 사용 후 503 시 Flash 폴백
+    raw = run_cli_agent(
+        prompt,
+        CodingReport,
+        max_turns=args.max_turns,
+        allow_write=True,
+        primary_model=code_model,
+    )
     report = CodingReport.model_validate_json(raw)
 
     report_path = Path(args.report_out)
