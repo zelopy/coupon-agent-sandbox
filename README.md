@@ -2,7 +2,7 @@
 
 이 저장소는 AI를 로컬 에디터의 보조 도구로 사용하는 수준을 넘어, **팀의 정본 정책과 코딩 규칙을 준수하며 설계 사전 검수부터 코드 구현·품질 검증·Draft PR 생성까지 자율적으로 수행하는 에이전틱 CI/CD 파이프라인**을 구축하고 검증하기 위한 샌드박스 프로젝트입니다.
 
-> **동기**: 우아한형제들 기술블로그의 [「AI에게 일머리 가르치기 ② 에이전틱 코딩: AI는 왜 자꾸 개발자를 찾을까?」](https://techblog.woowahan.com/28696/)(2026-11-30)
+> **동기**: 우아한형제들 기술블로그의 [「AI에게 일머리 가르치기 ① 지식저장소: AI는 왜 자꾸 그럴듯하게 틀릴까?」](https://techblog.woowahan.com/28663/), [「AI에게 일머리 가르치기 ② 에이전틱 코딩: AI는 왜 자꾸 개발자를 찾을까?」](https://techblog.woowahan.com/28696/)(2026-11-30)
 >
 > **이 저장소가 증명하려는 것**
 >
@@ -30,6 +30,22 @@
    AI가 작성한 코드를 사람이 리뷰하기 전에 정적 린트, 엄격한 타입 검사(`strict = true`), 단위 테스트를 강제로 통과시켜 기본 품질을 보장합니다.
 4. **장애 격리 및 실패 안전장치 (`.ai-harness/harness.py`)**
    트래픽 과부하(`503`) 시 경량 모델(`gemini-3.5-flash-lite`)로 자동 전환하고, 분당 토큰 한도(`429`) 도달 시 대기 후 재시도하며, 작업 도중 중단되더라도 미완성 코드를 버리지 않고 에스컬레이션 리포트와 함께 Draft PR로 인계합니다.
+
+### REASONS 캔버스란?
+
+캔버스(`docs/source/<TICKET>/canvas.md`)는 사람이 AI에게 넘기는 **티켓별 작업 지시서**입니다. 캔버스의 구성은 **REASONS** 틀을 따릅니다. REASONS는 구현에 앞서 정리해야 할 일곱 가지 항목(Requirements, Entities, Approach, Structure, Operations, Norms, Safeguards)의 머리글자를 딴 이름으로, Thoughtworks가 공개한 [SPDD(Structured-Prompt-Driven Development)](https://martinfowler.com/articles/structured-prompt-driven/)에서 나왔습니다. 이 저장소는 「동기」의 1편(지식저장소)이 소개한 방식대로 REASONS 캔버스를 쓰며, 2편(에이전틱 코딩)처럼 이 캔버스를 CI의 AI 에이전트에게 넘깁니다.
+
+AI가 빈칸을 추측으로 채우지 않도록, 결정할 것은 모두 사람이 캔버스에 미리 적어 둔다는 것이 핵심입니다. 양식은 [`docs/_templates/canvas-template.md`](docs/_templates/canvas-template.md), 실제 예시는 [`docs/source/COUP-101/canvas.md`](docs/source/COUP-101/canvas.md)입니다.
+
+| 글자 | 섹션 | 무엇을 적는가 | 파이프라인에서 하는 역할 |
+|---|---|---|---|
+| **R** | Requirements (요구사항) | 목적, 업무 규칙, 엔드포인트·입출력·에러 코드 | 사전 검수(`inspect`)가 정본 정책과 대조하는 대상입니다. 충돌하거나 빠진 결정이 있으면 `HALT`합니다. |
+| **E** | Entities (엔티티) | 추가·변경되는 모델, 스키마, 상태 값 | AI가 임의로 필드나 상태를 만들지 않게 합니다. |
+| **A** | Approach (접근) | 선택한 방식과 **검토했지만 제외한 대안**, 그 이유 | 제외한 대안으로는 구현하지 않습니다. 예: COUP-101에서 `RESTORED` 상태 추가 금지 |
+| **S** | Structure (구조) | 생성·수정할 파일과 각 파일의 책임 | [`AGENTS.md`](AGENTS.md)의 수정 금지 범위와 맞물립니다. 여기에 없는 보호 파일을 고쳐야 하면 `ESCALATED`로 보고합니다. |
+| **O** | Operations (작업) | 구현 순서와 필수 테스트 시나리오 체크리스트 | 테스트 시나리오가 완료 기준이 되고, 품질 게이트(`ruff`·`mypy`·`pytest`) 통과로 확인합니다. |
+| **N** | Norms (규칙) | `AGENTS.md` 외에 이 작업에만 적용되는 코딩 제약 | 공통 규칙은 `AGENTS.md`에 두고, 캔버스에는 차이만 적습니다. |
+| **S** | Safeguards (안전장치) | 예외 처리, 한도, AI가 멈춰야 하는 조건 | 이 조건에 걸리면 추측하지 않고 `HALT`/`ESCALATED`로 사람에게 되묻습니다. |
 
 ---
 
