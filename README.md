@@ -26,7 +26,7 @@
    │
    ▼
 [Job 1: canvas-preflight] ── 정본 정책·기존 코드와 대조 검수 (읽기 전용)
-   ├─ 정책 충돌/모호함 발견 ──▶ status: HALT (PR 코멘트 질문 등록 및 머지 차단)
+   ├─ 정책 충돌/모호함 발견 ──▶ status: HALT (PR 코멘트 질문 등록 + job 실패 표시)
    └─ 정합성 통과 ────────────▶ status: PASS (PR 코멘트 등록)
    │
    ▼
@@ -36,9 +36,39 @@
 [Job 2: agentic-coding]
    ├─ 1. 피처 브랜치(ai/<TICKET>-impl) 생성
    ├─ 2. Gemini CLI 자율 코딩 및 단위 테스트 작성 (503 폴백 / 429 재시도 내장)
+   │     ├─ 구현 완료 ──────────▶ status: COMPLETED
+   │     └─ 구현 중 문제 발견 ──▶ status: ESCALATED (escalations에 질문 기록)
    ├─ 3. 결정론적 품질 게이트 실행 (ruff check / ruff format / mypy / pytest)
    └─ 4. Draft PR 자동 생성 + 파일별 수정 근거(Rationale) 라인 코멘트 등록
 ```
+
+### 안전 멈춤: `HALT`와 `ESCALATED`
+
+두 상태는 모두 **AI가 모르는 것을 추측해서 구현하지 않고, 멈춘 뒤 사람에게 묻게 하는 안전장치**입니다. 멈추는 기준(`AGENTS.md` 5항)은 같고, **어느 단계에서 멈추느냐**가 다릅니다.
+
+| 구분 | `HALT` | `ESCALATED` |
+|---|---|---|
+| 단계 | Job 1 사전 검수 (`canvas-preflight`) | Job 2 구현 (`agentic-coding`) |
+| 의미 | "이 캔버스로는 구현을 시작하면 안 된다" | "구현하다 보니 사람의 결정이 필요한 문제가 드러났다" |
+| 코드 변경 | 없음 (읽기 전용 검수) | 그때까지 작성한 코드가 남음 |
+| 질문 위치 | PR 코멘트의 Blocker (`InspectResult.blockers`) | Draft PR 본문의 "리뷰어 확인 요청" (`CodingReport.escalations`) |
+| 표시 | `ai:needs-clarification` 라벨 + job 실패 | Draft PR + job 실패 (품질 게이트 결과와 함께) |
+| 사람이 할 일 | 캔버스(또는 정본)를 보완해 같은 PR에 push → 재검수 | Draft PR을 검토해 이어서 구현하거나, 캔버스를 보완해 재실행 |
+
+**멈추는 기준 (`AGENTS.md` 5항):**
+
+1. **정본 정책 충돌:** 캔버스가 `docs/bundle/policies/coupon.md`와 모순됩니다.
+2. **핵심 스펙 미정의:** 계산 규칙, 신규 에러 코드, HTTP 상태 코드처럼 꼭 필요한 결정이 정본과 캔버스 어디에도 없습니다.
+3. **품질 게이트 해결 불가:** 정책을 어기지 않고는 기존 `mypy`·`pytest` 오류를 고칠 수 없습니다.
+4. **문서-코드 불일치:** 캔버스가 가리키는 파일·메서드·모델이 실제 코드와 다릅니다.
+
+대부분의 문제는 사전 검수에서 `HALT`로 걸러집니다. `ESCALATED`는 코드를 실제로 작성하거나 테스트를 돌려 봐야 드러나는 문제(주로 3·4번)를 위한 두 번째 방어선입니다.
+
+> **참고:**
+> - 에이전트가 오류나 토큰 한도 때문에 완료 리포트 없이 중단된 경우에도 `ESCALATED`로 보고됩니다. 이때 하네스는 작업 트리 diff로 리포트를 사후 작성하고, summary 앞에 `[리포트 복구]`를 붙입니다. 즉 `ESCALATED`가 항상 "스펙 문제"를 뜻하지는 않으므로, Draft PR 본문의 escalations를 확인해야 합니다.
+> - `HALT`가 나도 PR 머지가 기술적으로 막히지는 않습니다. HALT 판정을 받은 캔버스는 머지하지 마세요.
+
+실제 사례는 [`practice/`](practice/README.md)의 케이스 2(정책 충돌 → `HALT`)와 케이스 3(스펙 미정의 → `HALT`)을 참고하세요.
 
 ---
 
@@ -75,7 +105,7 @@ coupon-agent-sandbox/
 
 | 경로 | 역할 및 책임 |
 |---|---|
-| **`AGENTS.md`** | 에이전트가 코드를 읽고 수정할 때 최우선으로 따르는 헌법 문서입니다. 금지된 파일 수정 범위, 타입 힌트 강제, 테스트 작성 기준, 작업 중단(`ESCALATED`) 조건을 정의합니다. |
+| **`AGENTS.md`** | 에이전트가 코드를 읽고 수정할 때 최우선으로 따르는 헌법 문서입니다. 금지된 파일 수정 범위, 타입 힌트 강제, 테스트 작성 기준, 안전 멈춤(`HALT`/`ESCALATED`) 조건을 정의합니다. |
 | **`.ai-harness/harness.py`** | Headless Gemini CLI를 감싸는 제어 계층입니다. `inspect`(사전 검수), `code`(자율 코딩), `publish-pr`(Draft PR 및 근거 코멘트 등록) 3가지 서브커맨드를 제공하며, `503` 모델 폴백과 `429` TPM 한도 대기 재시도를 처리합니다. |
 | **`.ai-harness/schemas.py`** | 에이전트 응답을 구조화된 JSON으로 강제하기 위한 Pydantic 모델입니다. 특히 `FileRationale`을 통해 AI가 수정한 파일의 특정 라인에 설계 근거를 남기도록 강제합니다. |
 | **`.github/workflows/agentic-coding.yml`** | CI/CD 자동화 워크플로우입니다. PR 오픈/수정 시 `canvas-preflight`를 실행하고, `main` 머지 또는 수동 실행(`workflow_dispatch`) 시 `agentic-coding` 잡을 구동합니다. 실패 시에도 작업물을 유실하지 않도록 `always()` 조건으로 Draft PR을 생성합니다. |
