@@ -5,17 +5,19 @@ on:
     types: [opened, synchronize, closed]
     paths:
       - "docs/source/**/canvas.md"
-  # 특정 캔버스를 수동으로 재실행할 때 사용
   workflow_dispatch:
     inputs:
       canvas_path:
-        description: "실행할 캔버스 파일 경로 (예: docs/source/TICKET-101/canvas.md)"
+        description: "실행할 캔버스 파일 경로 (예: docs/source/COUP-101/canvas.md)"
         required: true
         type: string
 
 permissions:
   contents: write
   pull-requests: write
+
+env:
+  GEMINI_CLI_TRUST_WORKSPACE: "true"
 
 jobs:
   # ============================================================================
@@ -42,14 +44,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies & CLI agent
+      - name: Install dependencies & Gemini CLI
         run: |
           uv sync --frozen
-          npm install -g @anthropic-ai/claude-code
+          npm install -g @google/gemini-cli
 
       - name: Run Canvas Pre-flight Check
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
@@ -62,7 +64,6 @@ jobs:
 
   # ============================================================================
   # Job 2: 원격 에이전틱 코딩, 품질 검증 및 Draft PR 생성
-  # (캔버스 PR이 리뷰를 통과해 main에 머지된 직후 자동 실행)
   # ============================================================================
   agentic-coding:
     if: >
@@ -72,7 +73,6 @@ jobs:
       github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # 방어 1: 여러 티켓이 동시에 실행되어 API 분당 토큰 한도(TPM)를 초과하는 현상 방지
     concurrency:
       group: ai-coding-api-pool
       cancel-in-progress: false
@@ -89,10 +89,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies & CLI agent
+      - name: Install dependencies & Gemini CLI
         run: |
           uv sync --frozen
-          npm install -g @anthropic-ai/claude-code
+          npm install -g @google/gemini-cli
 
       - name: Resolve target canvas & create feature branch
         id: meta
@@ -108,26 +108,23 @@ jobs:
 
           git config user.name "ai-coding-agent[bot]"
           git config user.email "ai-coding-agent[bot]@users.noreply.github.com"
-          # 재실행 시 기존 브랜치가 있어도 안전하게 덮어쓰기
           git checkout -B "$BRANCH_NAME"
 
           echo "canvas_file=$CANVAS_FILE" >> "$GITHUB_OUTPUT"
           echo "ticket_id=$TICKET_ID" >> "$GITHUB_OUTPUT"
           echo "branch_name=$BRANCH_NAME" >> "$GITHUB_OUTPUT"
 
-      # 방어 2: 토큰 한도·타임아웃·턴 초과로 실패해도 파이프라인을 멈추지 않고 다음 단계로 전달
       - name: Execute Autonomous Coding Agent
         id: agent
         continue-on-error: true
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           uv run python .ai-harness/harness.py code \
             --canvas "${{ steps.meta.outputs.canvas_file }}" \
             --max-turns 35 \
             --report-out coding-report.json
 
-      # 방어 3: 요약 옵션으로 로그 토큰을 아끼며, 에이전트 중단 시에도 현재 코드 상태를 검증
       - name: Deterministic Quality Gate (ruff, mypy, pytest)
         id: verify
         if: always()
@@ -138,7 +135,6 @@ jobs:
           uv run mypy .
           uv run pytest -q --tb=short --maxfail=3
 
-      # 방어 4: 에이전트가 중간에 종료되어도 변경된 파일과 실패 원인을 담아 Draft PR 생성
       - name: Commit, Push & Create Draft PR (Even on Partial Failure)
         id: publish
         if: always()
@@ -146,16 +142,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_OUTCOME: ${{ steps.agent.outcome }}
         run: |
-          # 에이전트가 리포트 JSON을 남기기 전에 강제 종료된 경우 긴급 에스컬레이션 리포트 생성
           if [ ! -f coding-report.json ]; then
             uv run python -c '
           import json, os
           report = {
               "status": "ESCALATED",
-              "summary": f"에이전트 실행 중단 (outcome={os.environ.get(\"AGENT_OUTCOME\")}) - 토큰 한도 또는 max-turns 초과 가능성",
+              "summary": f"에이전트 실행 중단 (outcome={os.environ.get(\"AGENT_OUTCOME\")}) - 토큰 한도 또는 실행 오류",
               "decisions_made": [],
               "escalations": [
-                  "AI 에이전트가 완료 리포트를 생성하기 전에 종료되었습니다.",
+                  "Gemini CLI 에이전트가 완료 리포트를 생성하기 전에 종료되었습니다.",
                   "현재까지 작성된 코드와 CI 품질 게이트(ruff/mypy/pytest) 결과를 확인한 뒤 이어서 진행해 주세요."
               ],
               "file_rationales": []
@@ -186,7 +181,6 @@ jobs:
             --report coding-report.json \
             --checks-passed "${{ steps.verify.outcome == 'success' }}"
 
-      # 모든 결과물 저장 후 실제 실패 여부를 워크플로우 최종 상태에 반영
       - name: Fail job if agent or quality gate failed
         if: steps.agent.outcome != 'success' || steps.verify.outcome != 'success'
         run: |

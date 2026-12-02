@@ -62,3 +62,4 @@
 
 ## S — Safeguards (안전장치)
 - `docs/bundle/policies/coupon.md`의 정책과 충돌하는 조건이 발견되면 임의로 수정하지 않고 작업을 멈춘 뒤 질문한다.
+<!-- trigger preflight check -->
