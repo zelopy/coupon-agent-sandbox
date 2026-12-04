@@ -32,3 +32,11 @@ class RedeemResponse(BaseModel):
 class CancelResponse(BaseModel):
     code: str
     status: CouponStatus
+
+
+class CouponDetailResponse(BaseModel):
+    code: str
+    discount_amount: int
+    expires_at: datetime
+    status: CouponStatus
+    used_at: datetime | None = None

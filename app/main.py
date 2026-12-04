@@ -1,7 +1,7 @@
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.models import CancelResponse, RedeemRequest, RedeemResponse
+from app.models import CancelResponse, CouponDetailResponse, RedeemRequest, RedeemResponse
 from app.repository import InMemoryCouponRepository
 from app.service import CouponError, CouponService
 
@@ -41,3 +41,11 @@ def cancel_coupon(
     service: CouponService = Depends(get_coupon_service),  # noqa: B008
 ) -> CancelResponse:
     return service.cancel_coupon(code=code)
+
+
+@app.get("/api/v1/coupons/{code}", response_model=CouponDetailResponse)
+def get_coupon(
+    code: str,
+    service: CouponService = Depends(get_coupon_service),  # noqa: B008
+) -> CouponDetailResponse:
+    return service.get_coupon(code)
